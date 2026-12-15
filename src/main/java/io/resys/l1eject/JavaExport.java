@@ -115,8 +115,8 @@ import io.resys.limaone.spi.groovy.JavaClassMeta;
 import io.resys.limaone.spi.program.expression.OperationNumber;
 import io.resys.l1eject.support.Dt;
 import io.resys.l1eject.support.Flows;
+import io.resys.l1eject.support.Log;
 import io.resys.l1eject.support.Runtime;
-import io.resys.l1eject.support.ServiceData;
 import io.vertx.core.json.JsonArray;
 import lombok.Builder;
 import lombok.Value;
@@ -130,7 +130,7 @@ import lombok.Value;
  * WARNING: the support classes' sources are read from the classpath (the pom copies them in as resources).
  */
 public class JavaExport {
-  private static final List<Class<?>> SUPPORT_CLASSES = List.of(Dt.class, Flows.class, Runtime.class, ServiceData.class);
+  private static final List<Class<?>> SUPPORT_CLASSES = List.of(Dt.class, Flows.class, Runtime.class, Log.class);
   // Flow tasks are compiled by the engine with these visible without imports.
   private static final List<String> FLOW_TASK_STAR_IMPORTS = List.of(
       List.class.getPackageName(), Serializable.class.getPackageName(), URL.class.getPackageName());
@@ -161,16 +161,30 @@ public class JavaExport {
     private static final Val NULL = new Val(CodeBlock.of("null"), OBJECT);
   }
 
-  // One readable member of a POJO: a Lombok getter (DT and flow POJOs) or a plain field (copied flow-task beans).
-  private record Member(String name, String javaName, TypeName type, boolean isGetter) {
+  // One member of a POJO, read and written through Lombok accessors; `setter` is null for builder-built POJOs.
+  private record Member(String name, String javaName, TypeName type, String getter, String setter) {
+    private static Member ofBuilder(String name, String javaName, TypeName type) {
+      return new Member(name, javaName, type, "get" + capitalize(javaName), null);
+    }
+
+    private static Member ofBean(java.lang.reflect.Field field) {
+      final var prefix = field.getType() == boolean.class ? "is" : "get";
+      return new Member(field.getName(), field.getName(), TypeName.get(field.getType()).box(), prefix + capitalize(field.getName()), "set" + capitalize(field.getName()));
+    }
+
     private CodeBlock read(CodeBlock owner) {
-      return isGetter ?
-          CodeBlock.of("$L.get$L()", owner, Character.toUpperCase(javaName.charAt(0)) + javaName.substring(1)) :
-          CodeBlock.of("$L.$N", owner, javaName);
+      return CodeBlock.of("$L.$N()", owner, getter);
     }
   }
 
+  private static String capitalize(String name) {
+    return Character.toUpperCase(name.charAt(0)) + name.substring(1);
+  }
+
   private final String packageName;
+  private final String decisionPackage;
+  private final String flowPackage;
+  private final String taskPackage;
   private final Map<String, DecisionProgram> decisions = new LinkedHashMap<>();
   private final Map<String, FlowTaskProgram> flowTasks = new LinkedHashMap<>();
   private final Map<String, FlowProgram> flows = new LinkedHashMap<>();
@@ -182,19 +196,27 @@ public class JavaExport {
   private final ClassName dt;
   private final ClassName flowsHelper;
   private final ClassName runtime;
+  private final ClassName log;
   // Readable members of every POJO type the generated code knows: DT inputs / outputs, flow-task beans.
   private final Map<TypeName, List<Member>> pojos = new HashMap<>();
   private final ClassName services;
 
   private JavaExport(String packageName) {
     this.packageName = packageName;
+    this.decisionPackage = packageName + ".dts";
+    this.flowPackage = packageName + ".flows";
+    this.taskPackage = packageName + ".tasks";
     this.dt = ClassName.get(packageName, Dt.class.getSimpleName());
     this.flowsHelper = ClassName.get(packageName, Flows.class.getSimpleName());
     this.runtime = ClassName.get(packageName, Runtime.class.getSimpleName());
-    this.services = ClassName.get(packageName, "Services");
+    this.log = ClassName.get(packageName, Log.class.getSimpleName());
+    this.services = ClassName.get(taskPackage, "Services");
   }
 
-  /** New export writing every class into one package. */
+  /**
+   * New export under one base package: decision tables in `<base>.dts`, flows in `<base>.flows`, flow tasks and
+   * `Services` in `<base>.tasks`, the support classes in `<base>`.
+   */
   public static JavaExport of(String packageName) {
     return new JavaExport(packageName);
   }
@@ -229,21 +251,21 @@ public class JavaExport {
       }
       final var simpleName = JavaClassMeta.parse(ft.getAst().getValue()).getClassName();
       usedClassNames.add(simpleName);
-      flowTaskClasses.put(ft.getName(), ClassName.get(packageName, simpleName));
+      flowTaskClasses.put(ft.getName(), ClassName.get(taskPackage, simpleName));
     }
     for(final var program : decisions.values()) {
-      final var model = new DecisionVisitor(program, ClassName.get(packageName, unique(typeName(program.getName()) + "Dt", usedClassNames)));
+      final var model = new DecisionVisitor(program, ClassName.get(decisionPackage, unique(typeName(program.getName()) + "Dt", usedClassNames)));
       decisionModels.put(program.getName(), model);
       write(model.className, model.visitDecisionTable());
     }
     for(final var ft : flowTasks.values()) {
       if(flowTaskClasses.containsKey(ft.getName())) {
-        files.put(path(flowTaskClasses.get(ft.getName()).simpleName()), visitFlowTask(ft));
+        files.put(path(flowTaskClasses.get(ft.getName())), visitFlowTask(ft));
       }
     }
     write(services, visitServices());
     for(final var program : flows.values()) {
-      final var className = ClassName.get(packageName, unique(typeName(program.getName()) + "Flow", usedClassNames));
+      final var className = ClassName.get(flowPackage, unique(typeName(program.getName()) + "Flow", usedClassNames));
       write(className, new FlowVisitor(program, className).visitFlow());
     }
     return new Result(files, warnings);
@@ -319,12 +341,12 @@ public class JavaExport {
     return result;
   }
 
-  private String path(String simpleName) {
-    return packageName.replace('.', '/') + "/" + simpleName + ".java";
+  private static String path(ClassName className) {
+    return className.packageName().replace('.', '/') + "/" + className.simpleName() + ".java";
   }
 
   private void write(ClassName className, TypeSpec type) {
-    files.put(path(className.simpleName()), JavaFile.builder(packageName, type).skipJavaLangImports(true).indent("  ").build().toString());
+    files.put(path(className), JavaFile.builder(className.packageName(), type).skipJavaLangImports(true).indent("  ").build().toString());
   }
 
   private void visitSupport() {
@@ -335,7 +357,7 @@ public class JavaExport {
           throw new IllegalStateException("not on the classpath");
         }
         final var src = new String(in.readAllBytes(), StandardCharsets.UTF_8);
-        files.put(path(type.getSimpleName()), src.replace("package " + type.getPackageName() + ";", "package " + packageName + ";"));
+        files.put(path(ClassName.get(packageName, type.getSimpleName())), src.replace("package " + type.getPackageName() + ";", "package " + packageName + ";"));
       } catch(Exception e) {
         throw new IllegalStateException("Can't read support source: " + file + ", " + e.getMessage(), e);
       }
@@ -343,7 +365,7 @@ public class JavaExport {
   }
 
   private TypeSpec visitServices() {
-    final var type = TypeSpec.classBuilder(services)
+    final var type = TypeSpec.classBuilder(services.simpleName())
         .addJavadoc("One shared instance per flow task, as the engine keeps one bean per compiled task for every run.\n")
         .addModifiers(Modifier.PUBLIC, Modifier.FINAL)
         .addMethod(MethodSpec.constructorBuilder().addModifiers(Modifier.PRIVATE).build());
@@ -357,9 +379,10 @@ public class JavaExport {
   // The flow task's source as the engine compiles it: package and class line rebuilt, class annotations dropped.
   private String visitFlowTask(FlowTaskProgram ft) {
     final var meta = JavaClassMeta.parse(ft.getAst().getValue());
-    final var src = new StringBuilder("package ").append(packageName).append(";\n\n");
+    final var src = new StringBuilder("package ").append(taskPackage).append(";\n\n");
     FLOW_TASK_STAR_IMPORTS.forEach(p -> src.append("import ").append(p).append(".*;\n"));
     FLOW_TASK_IMPORTS.forEach(c -> src.append("import ").append(c.getName()).append(";\n"));
+    src.append("import ").append(runtime.canonicalName()).append(";\n");
     for(final var imported : meta.getImports()) {
       final var isEngine = imported.startsWith(Parameter.class.getPackageName().replace(".model", "") + ".");
       final var isDefault = FLOW_TASK_IMPORTS.stream().anyMatch(c -> c.getName().equals(imported));
@@ -368,8 +391,29 @@ public class JavaExport {
       }
     }
     src.append("\n");
-    final var classSrc = "public class " + meta.getClassName() + " {\n\n  " + meta.getBody() + "\n";
+    // @ServiceData only marks beans for the engine; plain Java doesn't need it.
+    final var body = visitLombok(meta.getBody().replaceAll("@ServiceData(\\s*\\([^)]*\\))?[ \\t]*\\R?[ \\t]*", ""));
+    final var classSrc = "public class " + meta.getClassName() + " {\n\n  " + body + "\n";
     return src + new EqualsRewriteVisitor(ft.getName(), classSrc).visitSource();
+  }
+
+  // Flows sit in another package and use beans through accessors: a nested class without Lombok accessors gets @Data.
+  private static String visitLombok(String body) {
+    final var lines = body.split("\\R", -1);
+    final var result = new StringBuilder();
+    var previous = "";
+    for(final var line : lines) {
+      final var isNestedClass = line.matches("\\s*(public\\s+)?static\\s+(final\\s+)?class\\s+\\w+.*");
+      final var isAnnotated = previous.matches("\\s*@(lombok\\.)?(Data|Getter|Setter|Value|Builder).*");
+      if(isNestedClass && !isAnnotated) {
+        result.append(line, 0, line.length() - line.stripLeading().length()).append("@lombok.Data\n");
+      }
+      result.append(line).append("\n");
+      if(!line.isBlank()) {
+        previous = line;
+      }
+    }
+    return result.substring(0, result.length() - 1);
   }
 
   private static TypeName javaType(ValueType type) {
@@ -481,8 +525,8 @@ public class JavaExport {
       }
       visitInputs();
       visitOutputs();
-      pojos.put(input, inputs.values().stream().map(f -> new Member(f.name(), f.javaName(), f.type(), true)).toList());
-      pojos.put(output, outputs.values().stream().map(f -> new Member(f.name(), f.javaName(), f.type(), true)).toList());
+      pojos.put(input, inputs.values().stream().map(f -> Member.ofBuilder(f.name(), f.javaName(), f.type())).toList());
+      pojos.put(output, outputs.values().stream().map(f -> Member.ofBuilder(f.name(), f.javaName(), f.type())).toList());
     }
 
     // A column no cell reads is never converted by the engine, so it stays Object.
@@ -525,7 +569,7 @@ public class JavaExport {
           .addField(ParameterizedTypeName.get(ClassName.get(Predicate.class), input), "matches")
           .addField(output, "output")
           .build();
-      final var type = TypeSpec.classBuilder(className)
+      final var type = TypeSpec.classBuilder(className.simpleName())
           .addJavadoc("Decision table '$L', hit policy $L: $L.\n", program.getName(), program.getHitPolicy(),
               isFirst ? "the first matching row gives the output" : "every matching row gives an output, in row order")
           .addModifiers(Modifier.PUBLIC, Modifier.FINAL)
@@ -713,7 +757,11 @@ public class JavaExport {
     private boolean isRunList;
     private final List<String> deps = new ArrayList<>();
     private final Set<String> expandOver = new LinkedHashSet<>();
+    // Statements that prepare `in`, then the expression whose value is the step's result; null when the body only throws.
     private CodeBlock body;
+    private CodeBlock result;
+    private TypeName acceptsType = TypeName.get(Void.class);
+    private boolean isAcceptsIn;
 
     private Step(String id, OneTaskStatement task) {
       this.id = id;
@@ -754,25 +802,32 @@ public class JavaExport {
     private final FlowProgram flow;
     private final ClassName className;
     private final ClassName input;
-    private final ClassName output;
+    private final ClassName result;
+    private final ClassName logs;
+    private final ClassName ctxType;
+    // Steps that can be the last one called when execute returns; only they set Ctx.returns.
+    private final Set<String> lastSteps = new LinkedHashSet<>();
+    private TypeName returnsType = OBJECT;
     private final Map<String, OneTaskStatement> tasks = new LinkedHashMap<>();
     private final Map<String, Field> inputFields = new LinkedHashMap<>();
-    private final Map<String, Field> outputFields = new LinkedHashMap<>();
+    // Fields of each returns step's own POJO, by step id then mapping target.
+    private final Map<String, Map<String, Field>> returnsFields = new LinkedHashMap<>();
     private final Map<String, Step> steps = new LinkedHashMap<>();
     private final Set<String> nullable = new HashSet<>();
-    private final Set<String> usedNames = new HashSet<>(List.of("input", "output", "execute", "in", "i", "result", "builder", "source"));
+    private final Set<String> usedNames = new HashSet<>(List.of("input", "output", "execute", "in", "out", "i", "result", "builder", "source",
+        "ctx", "accepts", "returns", "logs", "toResult", "toString", "hashCode", "equals"));
     private final Set<String> usedInputFields = new HashSet<>(RESERVED_FIELDS);
-    private final Set<String> usedOutputFields = new HashSet<>(RESERVED_FIELDS);
+    private final Set<String> usedTypeNames = new HashSet<>(List.of("Input", "Output", "Result", "Logs", "Ctx", "Log"));
     private final List<String> topo = new ArrayList<>();
     private final List<String> required = new ArrayList<>();
-    private boolean isOutputList;
-    private int returnsCount;
 
     private FlowVisitor(FlowProgram flow, ClassName className) {
       this.flow = flow;
       this.className = className;
       this.input = className.nestedClass("Input");
-      this.output = className.nestedClass("Output");
+      this.result = className.nestedClass("Result");
+      this.logs = className.nestedClass("Logs");
+      this.ctxType = className.nestedClass("Ctx");
     }
 
     private TypeSpec visitFlow() {
@@ -797,13 +852,22 @@ public class JavaExport {
       final var items = new ArrayList<Item>();
       visitStructure(first, Set.of(), false, items);
       tasks.keySet().forEach(this::visitStep);
+      visitReturnsType(items);
 
-      final var type = TypeSpec.classBuilder(className)
+      final var type = TypeSpec.classBuilder(className.simpleName())
           .addJavadoc("Flow '$L'.\n", flow.getName())
           .addModifiers(Modifier.PUBLIC)
-          .addType(pojo("Input", inputFields.values(), "Inputs of the flow.").build());
-      if(returnsCount > 0) {
-        type.addType(pojo("Output", outputFields.values(), "What the flow returns.").build());
+          .addType(pojo("Input", inputFields.values(), "Inputs of the flow.").build())
+          .addType(pojo("Result", List.of(
+              new Field("accepts", "accepts", input), new Field("returns", "returns", returnsType), new Field("logs", "logs", logs)),
+              "What the run accepted, what its last step returned, and every step's log.").build())
+          .addType(pojo("Logs", visitLogFields(), "One log per step, in flow order; null for a step that didn't run.").build())
+          .addType(visitCtx());
+      for(final var id : topo) {
+        final var step = steps.get(id);
+        if(step != null && step.kind == StepKind.RETURNS) {
+          type.addType(pojo(((ClassName) step.elementType).simpleName(), returnsFields.get(id).values(), "Returns of step '" + id + "'.").build());
+        }
       }
       type.addMethod(visitExecute(items));
       for(final var id : topo) {
@@ -989,14 +1053,17 @@ public class JavaExport {
       } else {
         result = step.isRunList ? call : CodeBlock.of("$L.stream().findFirst().orElse($T.builder().build())", call, model.output);
       }
-      step.body = body.addStatement("return $L", result).build();
+      step.body = body.build();
+      step.result = result;
+      step.acceptsType = model.input;
+      step.isAcceptsIn = true;
       visitDeps(step, ctx);
     }
 
     /**
      * Declares `in` of the target POJO from a step's mapping: named mappings into same-named members; an object input
      * (`inputs: x`) is the POJO itself when its type is the target's, else its same-named members are copied.
-     * DT inputs are built with their Lombok builder, flow-task beans by setting their fields.
+     * DT inputs are built with their Lombok builder, flow-task beans with their setters.
      */
     private void visitInput(Ctx ctx, MappingStatement mapping, TypeName target, boolean isBuilder, CodeBlock.Builder body) {
       final var members = pojos.getOrDefault(target, List.of());
@@ -1038,7 +1105,7 @@ public class JavaExport {
           }
           value = convert(new Val(CodeBlock.of("source == null ? null : $L", from.read(CodeBlock.of("source"))), from.type()), member.type());
         }
-        assignments.add(isBuilder ? CodeBlock.of("\n    .$N($L)", member.javaName(), value) : CodeBlock.of("in.$N = $L", member.javaName(), value));
+        assignments.add(isBuilder ? CodeBlock.of("\n    .$N($L)", member.javaName(), value) : CodeBlock.of("in.$N($L)", member.setter(), value));
       }
       if(isBuilder) {
         body.addStatement("final var in = $T.builder()$L\n    .build()", target, CodeBlock.join(assignments, ""));
@@ -1068,7 +1135,7 @@ public class JavaExport {
           final var isSourceField = !java.lang.reflect.Modifier.isStatic(field.getModifiers()) && !java.lang.reflect.Modifier.isTransient(field.getModifiers())
               && !field.isSynthetic() && !field.getName().contains("$");
           if(isSourceField) {
-            members.add(new Member(field.getName(), field.getName(), TypeName.get(field.getType()).box(), false));
+            members.add(Member.ofBean(field));
           }
         }
       }
@@ -1110,35 +1177,38 @@ public class JavaExport {
         }
         visitInput(ctx, statement.getMapping(), beanType, false, body);
         args.add(CodeBlock.of("in"));
+        step.acceptsType = beanType;
+        step.isAcceptsIn = true;
       }
-      step.body = body.addStatement("return $T.$N.execute($L)", services, constantName(className.simpleName()), CodeBlock.join(args, ", ")).build();
+      step.body = body.build();
+      step.result = CodeBlock.of("$T.$N.execute($L)", services, constantName(className.simpleName()), CodeBlock.join(args, ", "));
       visitDeps(step, ctx);
     }
 
     private void visitReturnsStep(Step step, ReturnsStatement statement) {
       step.kind = StepKind.RETURNS;
-      step.elementType = output;
+      final var pojoType = className.nestedClass(unique(typeName(step.id), usedTypeNames));
+      step.elementType = pojoType;
       step.isRunList = statement.isCollection();
-      returnsCount++;
       final var ctx = new Ctx(step);
       final var mapping = statement.getMapping();
       if(!mapping.getDeconstructors().isEmpty()) {
         warnings.add("flow '" + flow.getName() + "': returns step '" + step.id + "' copies an object input; its fields are left out");
       }
-      final var builder = CodeBlock.builder().add("$T.builder()", output);
+      final Map<String, Field> fields = new LinkedHashMap<>();
+      final Set<String> used = new HashSet<>(RESERVED_FIELDS);
+      final var builder = CodeBlock.builder().add("$T.builder()", pojoType);
       mapping.getAssignments().forEach((target, source) -> {
         final var value = visitSource(ctx, mapping, target, source);
-        final var field = outputFields.computeIfAbsent(target, t -> new Field(t, unique(fieldName(t), usedOutputFields), value.type()));
-        if(!field.type().equals(value.type()) && !field.type().equals(OBJECT)) {
-          outputFields.put(target, new Field(field.name(), field.javaName(), OBJECT));
-        }
+        final var field = new Field(target, unique(fieldName(target), used), value.type());
+        fields.put(target, field);
         builder.add("\n    .$N($L)", field.javaName(), value.code());
       });
+      returnsFields.put(step.id, fields);
+      pojos.put(pojoType, fields.values().stream().map(f -> Member.ofBuilder(f.name(), f.javaName(), f.type())).toList());
       final var result = builder.add("\n    .build()").build();
-      step.body = CodeBlock.builder().addStatement("return $L", step.isRunList ? CodeBlock.of("$T.of($L)", List.class, result) : result).build();
-      if(step.isList()) {
-        isOutputList = true;
-      }
+      step.body = CodeBlock.builder().build();
+      step.result = step.isRunList ? CodeBlock.of("$T.of($L)", List.class, result) : result;
       visitDeps(step, ctx);
     }
 
@@ -1151,9 +1221,6 @@ public class JavaExport {
     private void visitDeps(Step step, Ctx ctx) {
       step.deps.addAll(ctx.deps);
       step.expandOver.addAll(ctx.expandOver);
-      if(step.kind == StepKind.RETURNS && step.isList()) {
-        isOutputList = true;
-      }
     }
 
     private TypeName beanType(ClassName flowTask, Class<?> type) {
@@ -1256,13 +1323,11 @@ public class JavaExport {
         return field == null ? Val.NULL : new Val(CodeBlock.of("$N.$N()", step.name, field.getter()), field.type());
       }
       case FLOW_TASK: {
-        final var ft = flowTasks.get(((FlowTaskStatement) step.task.getBody()).getFlowTaskName());
-        final var returns = ft.getAst().getReturnDef1();
-        final var field = returns == null || returns.getBeanType() == null ? null : beanField(returns.getBeanType(), name);
-        return field == null ? Val.NULL : new Val(CodeBlock.of("$N.$N", step.name, name), TypeName.get(field.getType()).box());
+        final var member = pojos.getOrDefault(step.elementType, List.of()).stream().filter(m -> m.name().equals(name)).findFirst().orElse(null);
+        return member == null ? Val.NULL : new Val(member.read(CodeBlock.of("$N", step.name)), member.type());
       }
       case RETURNS: {
-        final var field = outputFields.get(name);
+        final var field = returnsFields.getOrDefault(step.id, Map.of()).get(name);
         return field == null ? Val.NULL : new Val(CodeBlock.of("$N.$N()", step.name, field.getter()), field.type());
       }
       default:
@@ -1284,7 +1349,8 @@ public class JavaExport {
       final var method = MethodSpec.methodBuilder(step.name)
           .addModifiers(Modifier.PRIVATE)
           .addJavadoc("Step '$L'.\n", step.id)
-          .returns(step.runType());
+          .returns(step.runType())
+          .addParameter(ctxType, "ctx");
       for(final var dep : step.deps) {
         if(dep.equals(INPUT)) {
           method.addParameter(input, "input");
@@ -1293,14 +1359,127 @@ public class JavaExport {
         final var source = steps.get(dep);
         method.addParameter(ParameterSpec.builder(step.expandOver.contains(dep) ? source.elementType : source.varType(), source.name).build());
       }
-      return method.addCode(step.body).build();
+      method.addCode(step.body);
+      if(step.result == null) {
+        return method.build();
+      }
+      final var accepts = step.isAcceptsIn ? CodeBlock.of("in") : CodeBlock.of("null");
+      method.addStatement("final var out = $L", step.result);
+      if(step.expandOver.isEmpty()) {
+        method.addStatement("ctx.$N = new $T<>($L, out)", step.name, log, accepts);
+      } else {
+        method.addStatement("ctx.$N.add(new $T<>($L, out))", step.name, log, accepts);
+      }
+      if(lastSteps.contains(step.id)) {
+        method.addStatement("ctx.returns = out");
+      }
+      return method.addStatement("return out").build();
     }
 
-    private TypeName returnType() {
-      if(returnsCount == 0) {
-        return TypeName.VOID;
+    // Which steps can be the last one called when execute returns (at its end, or where no switch case matched),
+    // and their common result type for Result.returns; Object only when those steps return different types.
+    private void visitReturnsType(List<Item> items) {
+      final var end = visitLasts(items, Set.of());
+      if(end != null) {
+        lastSteps.addAll(end);
       }
-      return isOutputList ? ParameterizedTypeName.get(ClassName.get(List.class), output) : output;
+      final var types = lastSteps.stream().map(id -> steps.get(id).runType()).distinct().toList();
+      if(types.size() == 1) {
+        returnsType = types.get(0);
+      } else if(types.isEmpty()) {
+        returnsType = TypeName.get(Void.class);
+      } else {
+        warnings.add("flow '" + flow.getName() + "': the last step differs per path and returns different types " + types + "; Result.returns is Object");
+        returnsType = OBJECT;
+      }
+    }
+
+    // The steps that can have run last after these items, given the ones before them; null when the items always throw.
+    private Set<String> visitLasts(List<Item> items, Set<String> before) {
+      Set<String> lasts = before;
+      for(final var item : items) {
+        if(item instanceof BackItem) {
+          return null;
+        } else if(item instanceof StepItem si) {
+          if(steps.get(si.id()).isCalled()) {
+            lasts = Set.of(si.id());
+          }
+        } else if(item instanceof SwitchItem sw) {
+          if(!sw.cases().isEmpty() && sw.cases().get(0).isDefault()) {
+            lasts = visitLasts(sw.cases().get(0).body(), lasts);
+          } else {
+            final var after = new HashSet<String>();
+            var hasDefault = false;
+            var isAnyOpen = false;
+            for(final var c : sw.cases()) {
+              final var branch = visitLasts(c.body(), lasts);
+              if(branch != null) {
+                after.addAll(branch);
+                isAnyOpen = true;
+              }
+              if(c.isDefault()) {
+                hasDefault = true;
+                break;
+              }
+            }
+            if(!hasDefault) {
+              // no case matched: execute returns here
+              lastSteps.addAll(lasts);
+            }
+            if(!isAnyOpen && hasDefault) {
+              return null;
+            }
+            lasts = after;
+          }
+        }
+        if(lasts == null) {
+          return null;
+        }
+      }
+      return lasts;
+    }
+
+    private List<Step> visitCalledSteps() {
+      return topo.stream().map(steps::get).filter(s -> s != null && s.isCalled()).toList();
+    }
+
+    // A step's log: one Log of what it accepted and returned, a list of them when it runs once per element.
+    private TypeName logType(Step step) {
+      final var one = ParameterizedTypeName.get(log, step.acceptsType, step.runType());
+      return step.expandOver.isEmpty() ? one : ParameterizedTypeName.get(ClassName.get(List.class), one);
+    }
+
+    private List<Field> visitLogFields() {
+      return visitCalledSteps().stream().map(s -> new Field(s.id, s.name, logType(s))).toList();
+    }
+
+    // The run's state while it executes: the flow input, the last step's result and one log field per step.
+    private TypeSpec visitCtx() {
+      final var toResult = CodeBlock.builder().add("$T.builder()", logs);
+      visitCalledSteps().forEach(s -> toResult.add("\n    .$N($N)", s.name, s.name));
+      final var type = TypeSpec.classBuilder(ctxType.simpleName())
+          .addModifiers(Modifier.PRIVATE, Modifier.STATIC, Modifier.FINAL)
+          .addField(input, "accepts", Modifier.PRIVATE, Modifier.FINAL)
+          .addField(returnsType, "returns", Modifier.PRIVATE);
+      for(final var step : visitCalledSteps()) {
+        final var field = FieldSpec.builder(logType(step), step.name, Modifier.PRIVATE);
+        if(!step.expandOver.isEmpty()) {
+          field.addModifiers(Modifier.FINAL).initializer("new $T<>()", ArrayList.class);
+        }
+        type.addField(field.build());
+      }
+      return type
+          .addMethod(MethodSpec.constructorBuilder().addModifiers(Modifier.PRIVATE).addParameter(input, "accepts")
+              .addStatement("this.accepts = accepts").build())
+          .addMethod(MethodSpec.methodBuilder("toResult").addModifiers(Modifier.PRIVATE).returns(result)
+              .addStatement("return $T.builder()\n    .accepts(accepts)\n    .returns(returns)\n    .logs($L\n        .build())\n    .build()",
+                  result, toResult.build())
+              .build())
+          .build();
+    }
+
+    private CodeBlock visitOutput() {
+      return CodeBlock.of("ctx.toResult()");
     }
 
     private MethodSpec visitExecute(List<Item> items) {
@@ -1308,32 +1487,25 @@ public class JavaExport {
       for(final var name : required) {
         code.addStatement("$T.requireNonNull(input.$N(), $S)", Objects.class, inputFields.get(name).getter(), name + " is required");
       }
-      for(final var id : topo) {
-        final var step = steps.get(id);
-        if(step != null && step.isCalled() && step.kind != StepKind.RETURNS && nullable.contains(id)) {
-          code.addStatement("$T $N = null", step.varType(), step.name);
-        }
+      code.addStatement("final var ctx = new $T(input)", ctxType);
+      for(final var step : visitCalledSteps()) {
+        code.addStatement("$T $N = null", step.varType(), step.name);
       }
-      final var isDirectReturn = returnsCount == 1 && !items.isEmpty() && items.stream().noneMatch(i -> i instanceof SwitchItem)
-          && items.get(items.size() - 1) instanceof StepItem last && steps.get(last.id()).kind == StepKind.RETURNS;
-      if(returnsCount > 0 && !isDirectReturn) {
-        code.addStatement("$T output = null", returnType());
-      }
-      final var isTerminated = visitItems(items, code, isDirectReturn);
-      if(returnsCount > 0 && !isDirectReturn && !isTerminated) {
-        code.addStatement("return output");
+      final var isTerminated = visitItems(items, code);
+      if(!isTerminated) {
+        code.addStatement("return $L", visitOutput());
       }
       return MethodSpec.methodBuilder("execute")
-          .addJavadoc("Runs the steps of '$L' in flow order.\n", flow.getName())
+          .addJavadoc("Runs the steps of '$L' in flow order; the result holds the input, the last step's result and every step's log.\n", flow.getName())
           .addModifiers(Modifier.PUBLIC)
-          .returns(returnType())
+          .returns(result)
           .addParameter(input, "input")
           .addCode(code.build())
           .build();
     }
 
     // Returns true when the items end in a throw, so nothing may follow them.
-    private boolean visitItems(List<Item> items, CodeBlock.Builder code, boolean isDirectReturn) {
+    private boolean visitItems(List<Item> items, CodeBlock.Builder code) {
       for(final var item : items) {
         if(item instanceof BackItem back) {
           warnings.add("flow '" + flow.getName() + "': '" + back.from() + "' points back to a step on its own path; the generated code throws there");
@@ -1342,7 +1514,7 @@ public class JavaExport {
         } else if(item instanceof SwitchItem sw) {
           visitSwitch(sw, code);
         } else if(item instanceof StepItem si) {
-          visitCall(steps.get(si.id()), code, isDirectReturn && item == items.get(items.size() - 1));
+          visitCall(steps.get(si.id()), code);
         }
       }
       return false;
@@ -1350,7 +1522,7 @@ public class JavaExport {
 
     private void visitSwitch(SwitchItem sw, CodeBlock.Builder code) {
       if(!sw.cases().isEmpty() && sw.cases().get(0).isDefault()) {
-        visitItems(sw.cases().get(0).body(), code, false);
+        visitItems(sw.cases().get(0).body(), code);
         return;
       }
       var isFirst = true;
@@ -1371,7 +1543,7 @@ public class JavaExport {
         if(c.body().isEmpty()) {
           code.add("// continues at $L\n", sw.join() == null ? "the end" : "'" + sw.join() + "'");
         } else {
-          visitItems(c.body(), code, false);
+          visitItems(c.body(), code);
         }
         if(hasDefault) {
           break;
@@ -1380,47 +1552,31 @@ public class JavaExport {
       if(!hasDefault) {
         code.nextControlFlow("else");
         code.add("// no case matched: the flow ends here\n");
-        code.addStatement(returnsCount == 0 ? "return" : "return null");
+        code.addStatement("return $L", visitOutput());
       }
       code.endControlFlow();
     }
 
-    private void visitCall(Step step, CodeBlock.Builder code, boolean isReturn) {
+    // Step results are declared at the top of execute; a call assigns one, a step over a list step loops its elements.
+    private void visitCall(Step step, CodeBlock.Builder code) {
       if(!step.isCalled()) {
         code.add("// step '$L': no body\n", step.id);
         return;
       }
-      final var target = step.kind == StepKind.RETURNS ? "output" : step.name;
-      final var isDeclared = step.kind == StepKind.RETURNS || nullable.contains(step.id);
       if(step.expandOver.isEmpty()) {
-        final var call = CodeBlock.of("$N($L)", step.name, visitArgs(step, false));
-        if(isReturn) {
-          code.addStatement("return $L", call);
-        } else if(step.kind == StepKind.RETURNS && isOutputList && !step.isList()) {
-          code.addStatement("output = $T.of($L)", List.class, call);
-        } else if(isDeclared) {
-          code.addStatement("$N = $L", target, call);
-        } else {
-          code.addStatement("final var $N = $L", target, call);
-        }
+        code.addStatement("$N = $N($L)", step.name, step.name, visitArgs(step, false));
         return;
       }
       final var over = steps.get(step.expandOver.iterator().next());
-      if(isDeclared && !isReturn) {
-        code.addStatement("$N = new $T<>()", target, ArrayList.class);
-      } else {
-        code.addStatement("final $T $N = new $T<>()", step.varType(), target, ArrayList.class);
-      }
-      code.beginControlFlow("for (int i = 0; i < $N.size(); i++)", over.name)
-          .addStatement("$N.$N($N($L))", target, step.isRunList ? "addAll" : "add", step.name, visitArgs(step, true))
+      code.addStatement("$N = new $T<>()", step.name, ArrayList.class)
+          .beginControlFlow("for (int i = 0; i < $N.size(); i++)", over.name)
+          .addStatement("$N.$N($N($L))", step.name, step.isRunList ? "addAll" : "add", step.name, visitArgs(step, true))
           .endControlFlow();
-      if(isReturn) {
-        code.addStatement("return $N", target);
-      }
     }
 
     private CodeBlock visitArgs(Step step, boolean isLoop) {
       final var args = new ArrayList<CodeBlock>();
+      args.add(CodeBlock.of("ctx"));
       for(final var dep : step.deps) {
         if(dep.equals(INPUT)) {
           args.add(CodeBlock.of("input"));
