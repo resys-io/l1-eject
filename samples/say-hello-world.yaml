@@ -1,0 +1,34 @@
+id: say-hello-world
+inputs:
+  isHello:
+    required: true
+    type: BOOLEAN
+
+tasks:
+  - decide if to print hello world:
+      id: "decision-1"
+      switch:
+        - greet the user:
+            when: "isHello == true"
+            then: say_hello
+        - dont say anything:
+            when: "isHello == false"
+            then: format_result
+
+  - map events to queues:
+      id: "say_hello"
+      then: "format_result"
+      service:
+        ref: HelloWorldText
+        collection: false
+        inputs:
+          event: isHello
+
+  - format result:
+      id: "format_result"
+      then: "end"
+      returns:
+        collection: false
+        inputs:
+          event: say_hello.text
+          desc: "printout the text"

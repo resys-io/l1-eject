@@ -1,0 +1,18 @@
+public class HelloWorldText {
+
+  public Output execute(Input input, Runtime ctx) {
+    Output output = new Output();
+    output.text = "Hello world";
+    return output;
+  }
+
+  @ServiceData
+  public static class Input implements Serializable {
+    Boolean event;
+  }
+
+  @ServiceData
+  public static class Output implements Serializable {
+    String text;
+  }
+}

@@ -1,0 +1,23 @@
+id: fund-eval
+
+inputs:
+  fundAnswers:
+    required: false
+    type: OBJECT
+
+tasks:
+  - fundEval dt:
+    id: fundEvalDt
+    then: fundEvalService
+    decisionTable:
+      ref: fundEval
+      collection: false
+      inputs: fundAnswers
+
+  - fundEval service:
+    id: fundEvalService
+    then: end
+    service:
+      ref: FundEvalService
+      collection: false
+      inputs: fundAnswers

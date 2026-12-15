@@ -1,0 +1,9 @@
+name: fundEval
+hitPolicy: FIRST
+table: |
+  | fundQuestionA:STRING                          | fundQuestionB:STRING                          | -> | result:STRING |
+  |-----------------------------------------------|-----------------------------------------------|----|---------------|
+  | in ["selectionA"]                             | in ["selectionA"]                             |    | 1             |
+  | in["selectionB","selectionC","selectionD"]    |                                               |    | 0             |
+  |                                               | in["selectionB","selectionC","selectionD"]    |    | 0             |
+  |                                               |                                               |    | -1            |

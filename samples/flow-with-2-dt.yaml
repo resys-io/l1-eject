@@ -1,0 +1,37 @@
+id: flow with 2 DT
+inputs:
+  path:
+    required: true
+    type: STRING
+  operation:
+    required: true
+    type: STRING
+
+tasks:
+  - match all events:
+      id: "task_events"
+      then: "task_event_queues"
+      decisionTable:
+        ref: events_dt
+        collection: true
+        inputs:
+          path: path
+          op: operation
+
+  - map events to queues:
+      id: "task_event_queues"
+      then: "format_result"
+      decisionTable:
+        ref: queues_dt
+        collection: true
+        inputs:
+          event: task_events.event
+
+  - format result:
+      id: "format_result"
+      then: "end"
+      returns:
+        collection: true
+        inputs:
+          event: task_event_queues._event
+          queue: task_event_queues.queue

@@ -1,0 +1,7 @@
+name: events_dt
+hitPolicy: ALL
+table: |
+  | path:STRING | op:STRING | -> | event:STRING |
+  |-------------|-----------|----|--------------|
+  |             |           |    | TASK_CREATED |
+  |             |           |    | TASK_UPDATED |

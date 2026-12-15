@@ -1,0 +1,7 @@
+name: queues_dt
+hitPolicy: ALL
+table: |
+  | event:STRING       | -> | queue:STRING |
+  |--------------------|----|--------------|
+  | in["TASK_CREATED"] |    | sms          |
+  | in["TASK_UPDATED"] |    | sms          |

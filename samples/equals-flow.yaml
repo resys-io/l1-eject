@@ -1,0 +1,31 @@
+id: equals-flow
+inputs:
+  name:
+    required: false
+    type: STRING
+  count:
+    required: false
+    type: INTEGER
+  age:
+    required: false
+    type: INTEGER
+
+tasks:
+  - route:
+      id: route
+      switch:
+        - adult:
+            when: "age >= 18 and name != 'nobody'"
+            then: greet
+        - other:
+            then: end
+
+  - greet:
+      id: greet
+      then: end
+      service:
+        ref: GreetService
+        collection: false
+        inputs:
+          name: name
+          count: count

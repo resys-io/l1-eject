@@ -1,0 +1,57 @@
+id: optional-dt-combination
+inputs:
+  clientType:
+    required: true
+    type: STRING
+  test:
+    required: true
+    type: BOOLEAN
+  passed:
+    required: true
+    type: BOOLEAN
+  lang:
+    required: true
+    type: STRING
+  age:
+    required: true
+    type: INTEGER
+
+tasks:
+  - split flow:
+    id: splitFlow
+    switch:
+      - private:
+          when: clientType == "private"
+          then: first-match
+      - company:
+          when: clientType == "company"
+          then: last-match
+
+  - first-match:
+    id: first-match
+    then: format_text
+    decisionTable:
+      ref: first-row-null-result
+      collection: false
+      inputs:
+        test: test
+        passed: passed
+        language: lang
+
+  - last-match:
+    id: last-match
+    then: format_text
+    decisionTable:
+      ref: last-row-null-result
+      collection: false
+      inputs:
+        age: age
+        lan: lang
+
+  - format text:
+    id: format_text
+    then: end
+    returns:
+        inputs:
+          ageLiabilityTxt: last-match.ageText
+          knowlidgeLiabilityTxt: first-match.educationText

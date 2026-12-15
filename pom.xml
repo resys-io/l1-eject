@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+
+  <groupId>io.resys.l1eject</groupId>
+  <artifactId>l1-eject</artifactId>
+  <version>0.1.0-SNAPSHOT</version>
+  <name>l1-eject</name>
+  <description>Converts limaone flows, decision tables and flow tasks to plain Java.</description>
+
+  <properties>
+    <maven.compiler.release>25</maven.compiler.release>
+    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+    <!-- set to the limaone release available where this is built -->
+    <limaone.version>0.y-SNAPSHOT</limaone.version>
+    <javapoet.version>1.13.0</javapoet.version>
+    <lombok.version>1.18.48</lombok.version>
+  </properties>
+
+  <dependencies>
+    <dependency>
+      <groupId>io.digiexpress</groupId>
+      <artifactId>limaone-compiler</artifactId>
+      <version>${limaone.version}</version>
+    </dependency>
+    <dependency>
+      <groupId>com.squareup</groupId>
+      <artifactId>javapoet</artifactId>
+      <version>${javapoet.version}</version>
+    </dependency>
+    <!-- compile scope: the generated code uses @Value / @Builder and is compiled at run time against this classpath -->
+    <dependency>
+      <groupId>org.projectlombok</groupId>
+      <artifactId>lombok</artifactId>
+      <version>${lombok.version}</version>
+    </dependency>
+  </dependencies>
+
+  <build>
+    <resources>
+      <resource>
+        <directory>src/main/resources</directory>
+      </resource>
+      <!-- the support classes are compiled and also shipped as source: they are copied next to the generated code -->
+      <resource>
+        <directory>src/main/java</directory>
+        <includes>
+          <include>io/resys/l1eject/support/*.java</include>
+        </includes>
+      </resource>
+    </resources>
+    <plugins>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-compiler-plugin</artifactId>
+        <version>3.14.0</version>
+        <configuration>
+          <annotationProcessorPaths>
+            <path>
+              <groupId>org.projectlombok</groupId>
+              <artifactId>lombok</artifactId>
+              <version>${lombok.version}</version>
+            </path>
+          </annotationProcessorPaths>
+        </configuration>
+      </plugin>
+      <plugin>
+        <groupId>org.codehaus.mojo</groupId>
+        <artifactId>exec-maven-plugin</artifactId>
+        <version>3.5.0</version>
+        <configuration>
+          <mainClass>io.resys.l1eject.JavaExportMain</mainClass>
+        </configuration>
+      </plugin>
+    </plugins>
+  </build>
+</project>

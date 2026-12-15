@@ -1,0 +1,21 @@
+public class GreetService {
+
+  public Output execute(Input input) {
+    Output output = new Output();
+    output.hello = input.name == "hello";
+    output.other = input.name != "hello" && input.count == 2;
+    return output;
+  }
+
+  @ServiceData
+  public static class Input implements Serializable {
+    String name;
+    Integer count;
+  }
+
+  @ServiceData
+  public static class Output implements Serializable {
+    Boolean hello;
+    Boolean other;
+  }
+}
